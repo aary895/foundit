@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 420">
+    <rect width="600" height="420" fill="#f1f5f9"/>
+    <circle cx="245" cy="185" r="46" fill="none" stroke="#64748b" stroke-width="12"/>
+    <rect x="278" y="160" width="106" height="68" rx="18" fill="#1e293b"/>
+    <circle cx="312" cy="194" r="10" fill="#ef4444"/>
+    <circle cx="348" cy="194" r="10" fill="#94a3b8"/>
+    <rect x="382" y="184" width="66" height="18" rx="4" fill="#cbd5e1"/>
+    <g transform="rotate(35 232 232)">
+      <rect x="202" y="218" width="95" height="22" rx="4" fill="#94a3b8"/>
+      <rect x="192" y="212" width="24" height="34" rx="6" fill="#0d9488"/>
+    </g>
+    <rect x="166" y="246" width="54" height="84" rx="12" fill="#ea580c"/>
+    <text x="193" y="295" text-anchor="middle" font-family="Arial,sans-serif" font-size="14" font-weight="bold" fill="#fff">KEY</text>
+  </svg>

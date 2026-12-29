@@ -1,0 +1,19 @@
+{
+  "name": "foundit-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FOUNDIT! - AI-Powered Smart Lost and Found Platform",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install && npm --prefix desktop install",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "start:server": "npm --prefix server start",
+    "start:ai": "python ai-service/app.py",
+    "build:client": "npm --prefix client run build",
+    "start:all": "node scripts/start-all.js",
+    "start:desktop": "npm --prefix desktop start",
+    "build:exe": "npm --prefix desktop run dist",
+    "start:mobile": "npm --prefix mobile start",
+    "generate:icons": "node scripts/generate-icons.js"
+  }
+}

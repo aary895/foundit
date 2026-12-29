@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build outputs
+client/dist/
+desktop/dist-installer/
+
+# Local runtime state & secrets
+.env
+server/.env
+client/.env
+server/data/
+server/uploads/*
+!server/uploads/seed/
+
+# Generated APK & mobile temp
+*.apk
+client/android/
+client/ios/
+mobile/.expo/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+*.log

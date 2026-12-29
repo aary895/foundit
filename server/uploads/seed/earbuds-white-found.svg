@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 420">
+    <rect width="600" height="420" fill="#dbeafe"/>
+    <ellipse cx="300" cy="318" rx="108" ry="16" fill="#1e3a8a" opacity="0.16"/>
+    <rect x="210" y="128" width="180" height="182" rx="56" fill="#ffffff" stroke="#cbd5e1" stroke-width="4"/>
+    <line x1="212" y1="196" x2="388" y2="196" stroke="#cbd5e1" stroke-width="3"/>
+    <rect x="274" y="191" width="52" height="10" rx="5" fill="#94a3b8"/>
+    <circle cx="300" cy="236" r="6" fill="#10b981"/>
+    <text x="300" y="278" text-anchor="middle" font-family="Arial,sans-serif" font-size="14" font-weight="bold" fill="#64748b">AirPods Pro Case</text>
+  </svg>

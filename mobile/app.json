@@ -1,0 +1,29 @@
+{
+  "expo": {
+    "name": "FOUNDIT!",
+    "slug": "foundit-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "../desktop/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#0F2537"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.foundit.mobile",
+      "infoPlist": {
+        "NSCameraUsageDescription": "FOUNDIT! uses your camera to capture photos of lost or found items.",
+        "NSPhotoLibraryUsageDescription": "FOUNDIT! lets you upload item photos from your gallery.",
+        "NSLocationWhenInUseUsageDescription": "FOUNDIT! uses your location to pin where an item was lost or found."
+      }
+    },
+    "android": {
+      "package": "app.foundit.mobile",
+      "permissions": ["CAMERA", "READ_EXTERNAL_STORAGE", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"],
+      "adaptiveIcon": {
+        "backgroundColor": "#0F2537"
+      }
+    }
+  }
+}

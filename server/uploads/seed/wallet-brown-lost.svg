@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 420">
+    <rect width="600" height="420" fill="#fef3c7"/>
+    <ellipse cx="300" cy="315" rx="150" ry="20" fill="#92400e" opacity="0.22"/>
+    <rect x="165" y="128" width="270" height="175" rx="22" fill="#78350f"/>
+    <rect x="178" y="141" width="244" height="149" rx="16" fill="none" stroke="#d97706" stroke-width="2" stroke-dasharray="6 5"/>
+    <path d="M165 190 L435 190" stroke="#451a03" stroke-width="4"/>
+    <rect x="360" y="182" width="84" height="62" rx="12" fill="#92400e" stroke="#451a03" stroke-width="3"/>
+    <circle cx="386" cy="213" r="10" fill="#fbbf24"/>
+    <text x="246" y="255" font-family="Georgia,serif" font-size="22" font-weight="bold" fill="#fde68a">FOSSIL</text>
+  </svg>
