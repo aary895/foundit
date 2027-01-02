@@ -23,9 +23,9 @@ export const config = {
   dataDir: process.env.FOUNDIT_DATA_DIR || path.resolve(__dirname, '../data'),
   maxAdmins: 4, // 1 Super Admin (owner) + up to 3 additional admins added by Super Admin
   superAdmin: {
-    name: process.env.SUPER_ADMIN_NAME || 'FOUNDIT! Owner (Super Admin)',
-    email: (process.env.SUPER_ADMIN_EMAIL || 'superadmin@foundit.app').toLowerCase(),
-    phone: process.env.SUPER_ADMIN_PHONE || '+919999999999',
+    name: process.env.SUPER_ADMIN_NAME || 'AARY DEVANG MEVADA',
+    email: (process.env.SUPER_ADMIN_EMAIL || 'aarymevada02@gmail.com').toLowerCase(),
+    phone: process.env.SUPER_ADMIN_PHONE || '+917016337509',
     password: process.env.SUPER_ADMIN_PASSWORD || 'SuperAdmin@2026',
   },
   sms: {

@@ -14,9 +14,9 @@ export async function seedIfEmpty() {
   ensureSeedAssets();
   const adminDb = getAdminDb();
   const existingAdmins = adminDb.getAdmins();
-  const hasSuperAdmin = existingAdmins.some((a) => a.role === 'super_admin');
+  const existingSuper = existingAdmins.find((a) => a.role === 'super_admin');
 
-  if (!hasSuperAdmin) {
+  if (!existingSuper) {
     const passwordHash = await bcrypt.hash(config.superAdmin.password, 10);
     const now = new Date().toISOString();
     const superAdmin = {
@@ -57,5 +57,23 @@ export async function seedIfEmpty() {
       `Initialized Super Admin seat (1/${config.maxAdmins} authorized admin seats used). Demo accounts disabled.`
     );
     console.log(`[SEED] Initialized 1 Super Admin (${superAdmin.email}) in separate Admin DB. 0 demo accounts.`);
+  } else if (existingSuper.email !== config.superAdmin.email || existingSuper.phone !== config.superAdmin.phone || existingSuper.name !== config.superAdmin.name) {
+    const patch = {
+      name: config.superAdmin.name,
+      email: config.superAdmin.email,
+      phone: config.superAdmin.phone,
+    };
+    if (process.env.SUPER_ADMIN_PASSWORD) {
+      patch.passwordHash = await bcrypt.hash(process.env.SUPER_ADMIN_PASSWORD, 10);
+    }
+    adminDb.updateAdmin(existingSuper.id, patch);
+    adminDb.addLog(
+      { ...existingSuper, ...patch },
+      'SUPER_ADMIN_UPDATED',
+      'admin',
+      existingSuper.id,
+      `Synced Super Admin owner details (${patch.email} / ${patch.phone}).`
+    );
+    console.log(`[SEED] Updated Super Admin owner details to ${patch.email} / ${patch.phone}.`);
   }
 }
