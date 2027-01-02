@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Lock, Save, ShieldCheck, User } from 'lucide-react';
+import { CheckCircle2, Lock, Save, ShieldCheck, Trash2, User } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { ItemCard } from '../components/ItemCard';
@@ -166,7 +166,20 @@ export function ProfilePage() {
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {myItems.map((item) => (
-              <ItemCard key={item.id} item={item} />
+              <div key={item.id} className="space-y-2">
+                <ItemCard item={item} />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!window.confirm(`Delete "${item.title}"? (A record stays in Admin archive for safety.)`)) return;
+                    await apiFetch(`/items/${item.id}`, { method: 'DELETE' });
+                    setMyItems((prev) => prev.filter((x) => x.id !== item.id));
+                  }}
+                  className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-xs font-semibold text-red-600 transition"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete {item.type === 'found' ? 'Found' : 'Lost'} Item
+                </button>
+              </div>
             ))}
           </div>
         )}

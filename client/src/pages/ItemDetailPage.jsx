@@ -75,7 +75,7 @@ export function ItemDetailPage() {
   const { item, reporter, matches } = data;
   const isOwner = user?.id === item.userId;
   const isLost = item.type === 'lost';
-  const isReturned = item.status === 'returned';
+  const isReturned = ['returned', 'found_resolved'].includes(item.status);
 
   const startChat = async (targetUserId = item.userId, targetItemId = item.id, matchId = null) => {
     if (!user) return openAuthModal('login');
@@ -90,6 +90,21 @@ export function ItemDetailPage() {
         }),
       });
       navigate(`/chat?conversation=${res.conversation.id}`);
+    } catch (err) {
+      setActionMsg(err.message);
+    }
+  };
+
+  const handleMarkFound = async () => {
+    const note = window.prompt('Optional note for the owner (e.g., where to collect it):', '');
+    if (note === null) return;
+    try {
+      await apiFetch(`/items/${item.id}/mark-found`, {
+        method: 'POST',
+        body: JSON.stringify({ note }),
+      });
+      setActionMsg('Item marked as FOUND! It has been removed from active listings and saved in Admin records.');
+      await load();
     } catch (err) {
       setActionMsg(err.message);
     }
@@ -307,7 +322,17 @@ export function ItemDetailPage() {
                 </button>
               )}
 
-              {(isOwner || isAdmin) && !isReturned && (
+              {isLost && !isReturned && (
+                <button
+                  onClick={handleMarkFound}
+                  className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-2xl text-sm shadow-sm transition"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  {isOwner ? 'My Item Is Found!' : 'I Found This Item!'}
+                </button>
+              )}
+
+              {(isOwner || isAdmin) && !isReturned && !isLost && (
                 <button
                   onClick={handleMarkReturned}
                   className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-2xl text-sm shadow-sm transition"

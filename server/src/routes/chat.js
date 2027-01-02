@@ -1,6 +1,7 @@
 import express from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { getDb } from '../db/index.js';
+import { getAdminDb } from '../db/adminStore.js';
 import { requireAuth } from '../middleware/auth.js';
 import { sendUserNotification } from '../services/fcmAdapter.js';
 
@@ -17,7 +18,8 @@ router.get('/conversations', requireAuth, async (req, res) => {
       db.find('messages'),
     ]);
 
-    const userMap = Object.fromEntries(users.map((u) => [u.id, u]));
+    const allAdmins = getAdminDb().getAdmins();
+    const userMap = Object.fromEntries([...allAdmins, ...users].map((u) => [u.id, u]));
     const itemMap = Object.fromEntries(items.map((i) => [i.id, i]));
 
     const mine = convs

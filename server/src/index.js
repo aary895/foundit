@@ -8,6 +8,7 @@ import jwt from 'jsonwebtoken';
 import { Server as SocketIOServer } from 'socket.io';
 import { config } from './config.js';
 import { initDatabase } from './db/index.js';
+import { getAdminDb } from './db/adminStore.js';
 import { seedIfEmpty } from './db/seed.js';
 import { attachSocketIO } from './services/fcmAdapter.js';
 import authRoutes from './routes/auth.js';
@@ -73,6 +74,8 @@ async function bootstrap() {
       status: 'ok',
       service: 'FOUNDIT! API Server',
       databaseMode: db.mode,
+      adminDatabaseMode: getAdminDb().mode,
+      maxAdmins: config.maxAdmins,
       aiServiceUrl: config.aiServiceUrl,
       timestamp: new Date().toISOString(),
     });

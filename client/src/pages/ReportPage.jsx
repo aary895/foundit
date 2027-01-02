@@ -6,11 +6,13 @@ import {
   CheckCircle2,
   ImagePlus,
   Lock,
+  Search,
   ShieldAlert,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { Link } from 'react-router-dom';
+import { apiFetch, resolveMediaUrl } from '../lib/api';
 import { CATEGORIES, COLORS } from '../lib/constants';
 import { useAuth } from '../context/AuthContext';
 import { MapPicker } from '../components/MapPicker';
@@ -47,8 +49,38 @@ export function ReportPage() {
   const [imageFile, setImageFile] = useState(null);
   const [imagePreview, setImagePreview] = useState('');
   const [duplicates, setDuplicates] = useState([]);
+  const [textMatches, setTextMatches] = useState([]);
+  const [checkingText, setCheckingText] = useState(false);
+  const [textChecked, setTextChecked] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  const handleCheckWithoutPhoto = async () => {
+    setError('');
+    setCheckingText(true);
+    setTextChecked(true);
+    try {
+      const res = await apiFetch('/items/text-search-matches', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: form.title,
+          description: form.description,
+          category: form.category,
+          color: form.color,
+          brand: form.brand,
+          locationName: location.name,
+          lat: location.lat,
+          lng: location.lng,
+          dateOccurred: form.dateOccurred,
+        }),
+      });
+      setTextMatches(res.matches || []);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCheckingText(false);
+    }
+  };
 
   // Debounced duplicate check while typing
   useEffect(() => {
@@ -235,17 +267,84 @@ export function ReportPage() {
 
         {/* Step 1: Photo Upload */}
         <section className="bg-white rounded-3xl border border-slate-200/80 shadow-card p-6 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-lg font-bold text-navy">1. Item Photograph</h2>
               <p className="text-xs text-slate-500">
-                Optional for lost items — text-only reports are supported too!
+                Optional for lost items — you can check existing found items without uploading any photo!
               </p>
             </div>
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold bg-teal-soft/60 text-teal px-2.5 py-1 rounded-full">
-              <Sparkles className="w-3 h-3" /> Boosts AI Accuracy
-            </span>
+            <div className="flex items-center gap-2">
+              {type === 'lost' && (
+                <button
+                  type="button"
+                  onClick={handleCheckWithoutPhoto}
+                  disabled={checkingText}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold bg-navy hover:bg-navy-light text-white px-3.5 py-2 rounded-xl transition disabled:opacity-60"
+                >
+                  <Search className="w-3.5 h-3.5 text-teal-300" />
+                  {checkingText ? 'Checking...' : 'Check Found Items Without Photo'}
+                </button>
+              )}
+              <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-bold bg-teal-soft/60 text-teal px-2.5 py-1 rounded-full">
+                <Sparkles className="w-3 h-3" /> Boosts AI Accuracy
+              </span>
+            </div>
           </div>
+
+          {type === 'lost' && textChecked && (
+            <div className="rounded-2xl bg-slate-50 border border-teal/30 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-navy flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-teal" />
+                  AI Text Check Results (No Photo Required)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTextChecked(false)}
+                  className="text-[11px] font-semibold text-slate-500 hover:text-navy"
+                >
+                  Hide
+                </button>
+              </div>
+              {textMatches.length === 0 ? (
+                <p className="text-xs text-slate-600">
+                  No matching found items yet. Try adding a category/colour below or submit your lost report so we
+                  notify you when one is found.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {textMatches.map((m) => (
+                    <Link
+                      key={m.item.id}
+                      to={`/items/${m.item.id}`}
+                      className="flex items-center gap-3 p-2.5 rounded-xl bg-white border border-slate-200 hover:border-teal transition"
+                    >
+                      {m.item.imageUrl ? (
+                        <img
+                          src={resolveMediaUrl(m.item.imageUrl)}
+                          alt={m.item.title}
+                          className="w-12 h-12 rounded-lg object-cover bg-slate-100 shrink-0"
+                        />
+                      ) : null}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-navy truncate">{m.item.title}</p>
+                        <p className="text-[11px] text-slate-500 truncate">{m.item.location?.name}</p>
+                        {m.score > 0 && (
+                          <span className="text-[10px] font-bold text-teal">{m.score}% {m.confidence} Match</span>
+                        )}
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              )}
+              <div className="flex justify-end">
+                <Link to="/browse?type=found" className="text-xs font-bold text-teal hover:underline">
+                  Browse All Found Items →
+                </Link>
+              </div>
+            </div>
+          )}
 
           {imagePreview ? (
             <div className="relative rounded-2xl overflow-hidden border border-slate-200 bg-slate-50 max-h-72">

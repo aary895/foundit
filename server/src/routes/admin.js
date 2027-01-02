@@ -3,61 +3,70 @@ import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
+import { getAdminDb } from '../db/adminStore.js';
 import { recordAdminLog, requireAdmin, requireAuth, requirePermission, sanitizeUser } from '../middleware/auth.js';
+import { getSmsGatewayStatus, normalizePhone } from '../services/smsOtpService.js';
+import { sendUserNotification } from '../services/fcmAdapter.js';
 
 const router = express.Router();
 
-// Every admin route strictly requires authentication + admin/super_admin role
+// Strictly restricted to authorized admins (max 4 seats: 1 Super Admin + 3 added by Super Admin)
 router.use(requireAuth, requireAdmin);
 
 router.get('/overview', requirePermission('viewAnalytics'), async (_req, res) => {
   try {
     const db = getDb();
-    const [users, items, matches, logs] = await Promise.all([
+    const adminDb = getAdminDb();
+    const [users, activeItems, matches] = await Promise.all([
       db.find('users'),
       db.find('items'),
       db.find('matches'),
-      db.find('adminLogs'),
     ]);
+
+    const archive = adminDb.getItemArchive();
+    const admins = adminDb.getAdmins();
+    const smsStatus = getSmsGatewayStatus();
 
     const categoryCounts = {};
     const areaCounts = {};
-    for (const item of items) {
-      if (item.status === 'removed') continue;
+    for (const item of archive) {
       categoryCounts[item.category] = (categoryCounts[item.category] || 0) + 1;
       const area = item.location?.areaType || 'Public Place';
       areaCounts[area] = (areaCounts[area] || 0) + 1;
     }
 
-    const totalReports = items.filter((i) => i.status !== 'removed').length;
-    const lostReports = items.filter((i) => i.type === 'lost' && i.status !== 'removed').length;
-    const foundReports = items.filter((i) => i.type === 'found' && i.status !== 'removed').length;
-    const returnedItems = items.filter((i) => i.status === 'returned').length;
-    const activeListings = items.filter((i) => i.status === 'active').length;
-    const flaggedReports = items.filter((i) => i.status === 'flagged').length;
-    const removedReports = items.filter((i) => i.status === 'removed').length;
-    const admins = users.filter((u) => ['admin', 'super_admin'].includes(u.role));
+    const totalReports = archive.length;
+    const lostReports = archive.filter((i) => i.type === 'lost').length;
+    const foundReports = archive.filter((i) => i.type === 'found').length;
+    const returnedItems = archive.filter((i) => ['returned', 'found_resolved'].includes(i.status)).length;
+    const deletedByUsers = archive.filter((i) => i.status === 'deleted_by_user').length;
+    const activeListings = activeItems.filter((i) => i.status === 'active').length;
+    const flaggedReports = archive.filter((i) => i.status === 'flagged').length;
+    const removedReports = archive.filter((i) => i.status === 'removed').length;
 
     return res.json({
       stats: {
         totalUsers: users.length,
         activeUsers: users.filter((u) => u.status === 'active').length,
+        suspendedUsers: users.filter((u) => u.status === 'suspended').length,
         totalReports,
         lostReports,
         foundReports,
         returnedItems,
+        deletedByUsers,
         activeListings,
         flaggedReports,
         removedReports,
         potentialMatches: matches.filter((m) => m.status !== 'dismissed').length,
-        confirmedMatches: matches.filter((m) => m.status === 'confirmed').length,
         recoveryRate: totalReports > 0 ? Math.round((returnedItems / totalReports) * 100) : 0,
         adminCount: admins.length,
         maxAdmins: config.maxAdmins,
       },
+      adminDbMode: adminDb.mode,
+      smsStatus,
       categories: Object.entries(categoryCounts).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
       areas: Object.entries(areaCounts).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
-      recentLogs: logs.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 8),
+      recentLogs: adminDb.getLogs().slice(0, 10),
     });
   } catch (err) {
     console.error('[Admin] Overview error:', err);
@@ -65,125 +74,195 @@ router.get('/overview', requirePermission('viewAnalytics'), async (_req, res) =>
   }
 });
 
-// Reports moderation
+// Separate Admin Database: Complete Item Archive (ALL lost, found, returned, deleted, flagged items)
 router.get('/reports', requirePermission('manageReports'), async (_req, res) => {
-  const db = getDb();
-  const items = (await db.find('items')).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  return res.json({
-    reports: items.map(({ imageFeatures, ...rest }) => rest),
-  });
+  const adminDb = getAdminDb();
+  return res.json({ reports: adminDb.getItemArchive() });
 });
 
 router.patch('/reports/:id/status', requirePermission('manageReports'), async (req, res) => {
   try {
     const { status, reason = '' } = req.body || {};
-    if (!['active', 'flagged', 'removed', 'returned'].includes(status)) {
+    if (!['active', 'flagged', 'removed', 'returned', 'found_resolved'].includes(status)) {
       return res.status(400).json({ error: 'Invalid status value.' });
     }
     const db = getDb();
-    const item = await db.findOne('items', { id: req.params.id });
-    if (!item) return res.status(404).json({ error: 'Report not found.' });
+    const adminDb = getAdminDb();
+    const archived = adminDb.getItemArchive().find((i) => i.id === req.params.id);
+    if (!archived) return res.status(404).json({ error: 'Report not found in Admin DB.' });
 
-    const updated = await db.updateOne(
-      'items',
-      { id: item.id },
-      {
-        status,
-        flagReason: reason || item.flagReason || '',
-        returnedAt: status === 'returned' ? new Date().toISOString() : item.returnedAt,
-        updatedAt: new Date().toISOString(),
-      }
-    );
+    const now = new Date().toISOString();
+    const patch = {
+      status,
+      flagReason: reason || archived.flagReason || '',
+      returnedAt: ['returned', 'found_resolved'].includes(status) ? now : archived.returnedAt,
+      updatedAt: now,
+    };
 
+    const existingActive = await db.findOne('items', { id: req.params.id });
+    if (existingActive) {
+      await db.updateOne('items', { id: req.params.id }, patch);
+    } else if (status === 'active') {
+      // Restore previously deleted/archived item back into active user DB!
+      await db.insert('items', { ...archived, ...patch, imageFeatures: null });
+    }
+
+    adminDb.syncItemArchive({ ...archived, ...patch }, { archiveReason: reason || `Admin set status to ${status}` });
     await recordAdminLog(
       req.user,
       `REPORT_${status.toUpperCase()}`,
       'item',
-      item.id,
-      `Changed "${item.title}" status from ${item.status} to ${status}.${reason ? ` Reason: ${reason}` : ''}`
+      archived.id,
+      `Changed "${archived.title}" status from ${archived.status} to ${status}.${reason ? ` Reason: ${reason}` : ''}`
     );
 
-    return res.json({ report: updated });
+    return res.json({ report: { ...archived, ...patch } });
   } catch (err) {
     console.error('[Admin] Report status error:', err);
     return res.status(500).json({ error: 'Failed to update report status.' });
   }
 });
 
-// User management
+// Separate Admin Database: Full user details & moderation controls
 router.get('/users', requirePermission('manageUsers'), async (_req, res) => {
   const db = getDb();
-  const users = await db.find('users');
-  const items = await db.find('items');
-  const reportCounts = {};
-  for (const i of items) {
-    reportCounts[i.userId] = (reportCounts[i.userId] || 0) + 1;
+  const adminDb = getAdminDb();
+  const [liveUsers, archive] = await Promise.all([db.find('users'), Promise.resolve(adminDb.getItemArchive())]);
+  const recordsMap = Object.fromEntries(adminDb.getUserRecords().map((r) => [r.userId, r]));
+
+  const reportStats = {};
+  for (const i of archive) {
+    if (!reportStats[i.userId]) reportStats[i.userId] = { total: 0, lost: 0, found: 0 };
+    reportStats[i.userId].total += 1;
+    if (i.type === 'lost') reportStats[i.userId].lost += 1;
+    if (i.type === 'found') reportStats[i.userId].found += 1;
   }
-  return res.json({
-    users: users
-      .map((u) => ({ ...sanitizeUser(u), reportCount: reportCounts[u.id] || 0 }))
-      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)),
-  });
+
+  const enriched = liveUsers
+    .map((u) => {
+      const rec = recordsMap[u.id] || {};
+      const st = reportStats[u.id] || { total: 0, lost: 0, found: 0 };
+      return {
+        ...sanitizeUser(u),
+        reportCount: st.total,
+        lostCount: st.lost,
+        foundCount: st.found,
+        warnings: rec.warnings || [],
+        suspensionReason: rec.suspensionReason || '',
+        lastLoginAt: rec.lastLoginAt || u.createdAt,
+      };
+    })
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+  return res.json({ users: enriched });
 });
 
 router.patch('/users/:id/status', requirePermission('manageUsers'), async (req, res) => {
-  const { status } = req.body || {};
+  const { status, reason = '' } = req.body || {};
   if (!['active', 'suspended'].includes(status)) {
     return res.status(400).json({ error: 'Status must be "active" or "suspended".' });
   }
   const db = getDb();
+  const adminDb = getAdminDb();
   const target = await db.findOne('users', { id: req.params.id });
   if (!target) return res.status(404).json({ error: 'User not found.' });
-  if (target.role === 'super_admin') {
-    return res.status(403).json({ error: 'Cannot suspend the super administrator.' });
-  }
+
   const updated = await db.updateOne('users', { id: target.id }, { status });
-  await recordAdminLog(req.user, `USER_${status.toUpperCase()}`, 'user', target.id, `${status === 'suspended' ? 'Suspended' : 'Reactivated'} account ${target.email}.`);
+  adminDb.syncUserRecord(updated, { suspensionReason: status === 'suspended' ? reason : '' });
+  await recordAdminLog(
+    req.user,
+    `USER_${status.toUpperCase()}`,
+    'user',
+    target.id,
+    `${status === 'suspended' ? 'Suspended' : 'Reactivated'} ${target.name} (${target.phone || target.email}).${reason ? ` Reason: ${reason}` : ''}`
+  );
   return res.json({ user: sanitizeUser(updated) });
 });
 
-// Super admin: manage authorized admins (capped at 7)
-router.get('/admins', async (_req, res) => {
+router.post('/users/:id/warn', requirePermission('manageUsers'), async (req, res) => {
+  const { message } = req.body || {};
+  if (!message?.trim()) return res.status(400).json({ error: 'Warning message is required.' });
   const db = getDb();
-  const users = await db.find('users');
-  const admins = users.filter((u) => ['admin', 'super_admin'].includes(u.role)).map(sanitizeUser);
-  return res.json({ admins, maxAdmins: config.maxAdmins });
+  const adminDb = getAdminDb();
+  const target = await db.findOne('users', { id: req.params.id });
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+
+  adminDb.syncUserRecord(target);
+  const warning = adminDb.addUserWarning(target.id, message.trim(), req.user.name);
+  await sendUserNotification({
+    userId: target.id,
+    type: 'admin',
+    title: 'Warning from FOUNDIT! Administration',
+    body: message.trim(),
+    link: '/profile',
+  });
+  await recordAdminLog(req.user, 'USER_WARNED', 'user', target.id, `Warned ${target.name}: "${message.trim()}"`);
+  return res.json({ warning });
+});
+
+router.delete('/users/:id', requirePermission('manageUsers'), async (req, res) => {
+  const db = getDb();
+  const adminDb = getAdminDb();
+  const target = await db.findOne('users', { id: req.params.id });
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+
+  await db.deleteOne('users', { id: target.id });
+  adminDb.syncUserRecord({ ...target, status: 'deleted' }, { suspensionReason: 'Account deleted by admin' });
+  await recordAdminLog(req.user, 'USER_DELETED', 'user', target.id, `Deleted user account ${target.name} (${target.phone || target.email}).`);
+  return res.json({ success: true });
+});
+
+// Authorized Admins (STRICT MAX 4 SEATS: 1 Super Admin + up to 3 added by Super Admin ONLY)
+router.get('/admins', (_req, res) => {
+  const adminDb = getAdminDb();
+  return res.json({
+    admins: adminDb.getAdmins().map(sanitizeUser),
+    maxAdmins: config.maxAdmins,
+  });
 });
 
 router.post('/admins', async (req, res) => {
   if (req.user.role !== 'super_admin') {
-    return res.status(403).json({ error: 'Only the Super Administrator can add administrator accounts.' });
+    return res.status(403).json({ error: 'Only the Super Administrator (owner) can add administrator accounts.' });
   }
   try {
-    const { name, email, password, permissions = {} } = req.body || {};
-    if (!name?.trim() || !email?.trim() || !password || password.length < 6) {
-      return res.status(400).json({ error: 'Name, email, and password (6+ chars) are required.' });
+    const { name, email = '', phone = '', password, permissions = {} } = req.body || {};
+    if (!name?.trim() || (!email?.trim() && !phone?.trim()) || !password || password.length < 8) {
+      return res.status(400).json({ error: 'Name, email or mobile number, and password (8+ chars) are required.' });
     }
-    const db = getDb();
-    const users = await db.find('users');
-    const adminCount = users.filter((u) => ['admin', 'super_admin'].includes(u.role)).length;
-    if (adminCount >= config.maxAdmins) {
-      return res.status(400).json({ error: `Maximum of ${config.maxAdmins} authorized administrator accounts reached.` });
+    const adminDb = getAdminDb();
+    const currentAdmins = adminDb.getAdmins();
+    if (currentAdmins.length >= config.maxAdmins) {
+      return res.status(400).json({
+        error: `Maximum limit of ${config.maxAdmins} authorized admins reached (1 Super Admin + 3 added admins). Remove an admin to add a new one.`,
+      });
     }
+
     const normalizedEmail = email.trim().toLowerCase();
-    if (users.some((u) => u.email === normalizedEmail)) {
-      return res.status(409).json({ error: 'Email already exists.' });
+    const normalizedPhone = phone ? normalizePhone(phone) : '';
+    if (normalizedEmail && adminDb.findAdminByIdentifier(normalizedEmail)) {
+      return res.status(409).json({ error: 'An admin with this email already exists.' });
+    }
+    if (normalizedPhone && adminDb.findAdminByIdentifier(normalizedPhone)) {
+      return res.status(409).json({ error: 'An admin with this mobile number already exists.' });
     }
 
     const admin = {
       id: `u-admin-${uuidv4().slice(0, 6)}`,
       name: name.trim(),
       email: normalizedEmail,
+      phone: normalizedPhone,
+      phoneVerified: Boolean(normalizedPhone),
       passwordHash: await bcrypt.hash(password, 10),
-      phone: '',
       organization: 'FOUNDIT! Authorized Admin',
-      avatarColor: '#0F2537',
+      avatarColor: '#0D9488',
       role: 'admin',
       adminPermissions: {
         manageReports: permissions.manageReports !== false,
         manageUsers: Boolean(permissions.manageUsers),
         viewLogs: permissions.viewLogs !== false,
         viewAnalytics: permissions.viewAnalytics !== false,
+        manageSettings: Boolean(permissions.manageSettings),
         manageAdmins: false,
       },
       privacy: {
@@ -197,13 +276,14 @@ router.post('/admins', async (req, res) => {
       status: 'active',
       createdAt: new Date().toISOString(),
     };
-    await db.insert('users', admin);
+
+    adminDb.upsertAdmin(admin);
     await recordAdminLog(
       req.user,
       'ADMIN_CREATED',
-      'user',
+      'admin',
       admin.id,
-      `Added authorized admin ${admin.email} (${adminCount + 1}/${config.maxAdmins} seats used).`
+      `Added authorized admin ${admin.name} (${admin.email || admin.phone}) — ${currentAdmins.length + 1}/${config.maxAdmins} seats used.`
     );
     return res.status(201).json({ admin: sanitizeUser(admin) });
   } catch (err) {
@@ -216,25 +296,22 @@ router.patch('/admins/:id/permissions', async (req, res) => {
   if (req.user.role !== 'super_admin') {
     return res.status(403).json({ error: 'Only the Super Administrator can modify permissions.' });
   }
-  const db = getDb();
-  const target = await db.findOne('users', { id: req.params.id });
+  const adminDb = getAdminDb();
+  const target = adminDb.findAdminById(req.params.id);
   if (!target || target.role !== 'admin') {
     return res.status(404).json({ error: 'Admin account not found.' });
   }
-  const updated = await db.updateOne(
-    'users',
-    { id: target.id },
-    {
-      adminPermissions: {
-        manageReports: Boolean(req.body?.manageReports),
-        manageUsers: Boolean(req.body?.manageUsers),
-        viewLogs: Boolean(req.body?.viewLogs),
-        viewAnalytics: Boolean(req.body?.viewAnalytics),
-        manageAdmins: false,
-      },
-    }
-  );
-  await recordAdminLog(req.user, 'ADMIN_PERMISSIONS_UPDATED', 'user', target.id, `Updated RBAC permissions for ${target.email}.`);
+  const updated = adminDb.updateAdmin(target.id, {
+    adminPermissions: {
+      manageReports: Boolean(req.body?.manageReports),
+      manageUsers: Boolean(req.body?.manageUsers),
+      viewLogs: Boolean(req.body?.viewLogs),
+      viewAnalytics: Boolean(req.body?.viewAnalytics),
+      manageSettings: Boolean(req.body?.manageSettings),
+      manageAdmins: false,
+    },
+  });
+  await recordAdminLog(req.user, 'ADMIN_PERMISSIONS_UPDATED', 'admin', target.id, `Updated RBAC permissions for ${target.name}.`);
   return res.json({ admin: sanitizeUser(updated) });
 });
 
@@ -242,21 +319,35 @@ router.delete('/admins/:id', async (req, res) => {
   if (req.user.role !== 'super_admin') {
     return res.status(403).json({ error: 'Only the Super Administrator can remove administrators.' });
   }
-  const db = getDb();
-  const target = await db.findOne('users', { id: req.params.id });
+  const adminDb = getAdminDb();
+  const target = adminDb.findAdminById(req.params.id);
   if (!target || target.role !== 'admin') {
     return res.status(404).json({ error: 'Removable admin account not found.' });
   }
-  await db.deleteOne('users', { id: target.id });
-  await recordAdminLog(req.user, 'ADMIN_REMOVED', 'user', target.id, `Removed authorized admin ${target.email}.`);
+  adminDb.deleteAdmin(target.id);
+  await recordAdminLog(req.user, 'ADMIN_REMOVED', 'admin', target.id, `Removed authorized admin ${target.name}.`);
   return res.json({ success: true });
 });
 
-// Audit / activity logs
-router.get('/logs', requirePermission('viewLogs'), async (_req, res) => {
-  const db = getDb();
-  const logs = (await db.find('adminLogs')).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  return res.json({ logs });
+// Global Platform Settings (admin can control ALL settings live!)
+router.get('/settings', (_req, res) => {
+  const adminDb = getAdminDb();
+  return res.json({
+    settings: adminDb.getSettings(),
+    smsStatus: getSmsGatewayStatus(),
+  });
+});
+
+router.put('/settings', requirePermission('manageSettings'), async (req, res) => {
+  const adminDb = getAdminDb();
+  const updated = adminDb.updateSettings(req.body || {});
+  await recordAdminLog(req.user, 'SETTINGS_UPDATED', 'settings', 'global', 'Updated global platform settings.');
+  return res.json({ settings: updated });
+});
+
+// Immutable Audit / Activity Logs
+router.get('/logs', requirePermission('viewLogs'), (_req, res) => {
+  return res.json({ logs: getAdminDb().getLogs() });
 });
 
 export default router;

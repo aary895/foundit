@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
-import { v4 as uuidv4 } from 'uuid';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
+import { getAdminDb } from '../db/adminStore.js';
 
 export function signToken(user) {
   return jwt.sign({ sub: user.id, role: user.role }, config.jwtSecret, { expiresIn: '7d' });
@@ -13,6 +13,14 @@ export function sanitizeUser(user) {
   return safe;
 }
 
+async function resolveUserById(id) {
+  const adminDb = getAdminDb();
+  const admin = adminDb.findAdminById(id);
+  if (admin) return admin;
+  const db = getDb();
+  return db.findOne('users', { id });
+}
+
 export async function requireAuth(req, res, next) {
   try {
     const header = req.headers.authorization || '';
@@ -20,8 +28,7 @@ export async function requireAuth(req, res, next) {
     if (!token) return res.status(401).json({ error: 'Authentication required.' });
 
     const payload = jwt.verify(token, config.jwtSecret);
-    const db = getDb();
-    const user = await db.findOne('users', { id: payload.sub });
+    const user = await resolveUserById(payload.sub);
     if (!user) return res.status(401).json({ error: 'Account no longer exists.' });
     if (user.status === 'suspended') {
       return res.status(403).json({ error: 'Your account has been suspended by an administrator.' });
@@ -39,8 +46,7 @@ export async function optionalAuth(req, _res, next) {
     const token = header.startsWith('Bearer ') ? header.slice(7) : null;
     if (token) {
       const payload = jwt.verify(token, config.jwtSecret);
-      const db = getDb();
-      const user = await db.findOne('users', { id: payload.sub });
+      const user = await resolveUserById(payload.sub);
       if (user && user.status === 'active') req.user = user;
     }
   } catch {
@@ -70,18 +76,6 @@ export function requirePermission(permissionKey) {
 }
 
 export async function recordAdminLog(actor, action, targetType, targetId, details) {
-  const db = getDb();
-  const entry = {
-    id: `log-${uuidv4().slice(0, 8)}`,
-    actorId: actor.id,
-    actorName: actor.name,
-    actorRole: actor.role,
-    action,
-    targetType,
-    targetId,
-    details,
-    createdAt: new Date().toISOString(),
-  };
-  await db.insert('adminLogs', entry);
-  return entry;
+  const adminDb = getAdminDb();
+  return adminDb.addLog(actor, action, targetType, targetId, details);
 }

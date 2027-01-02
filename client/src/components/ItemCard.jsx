@@ -6,7 +6,7 @@ import { resolveMediaUrl } from '../lib/api';
 
 export function ItemCard({ item }) {
   const isLost = item.type === 'lost';
-  const isReturned = item.status === 'returned';
+  const isReturned = ['returned', 'found_resolved'].includes(item.status);
 
   return (
     <Link
@@ -34,7 +34,7 @@ export function ItemCard({ item }) {
         <div className="absolute top-3 left-3 flex flex-wrap gap-1.5">
           {isReturned ? (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-600 text-white shadow-sm">
-              <CheckCircle2 className="w-3 h-3" /> Returned
+              <CheckCircle2 className="w-3 h-3" /> {item.status === 'found_resolved' ? 'Found' : 'Returned'}
             </span>
           ) : (
             <span

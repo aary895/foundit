@@ -7,10 +7,18 @@ const AuthContext = createContext(null);
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalMode, setAuthModalMode] = useState('login');
+  const [publicSettings, setPublicSettings] = useState(null);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+
+  const loadPublicSettings = useCallback(async () => {
+    try {
+      const data = await apiFetch('/auth/public-settings');
+      setPublicSettings(data);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const loadNotifications = useCallback(async () => {
     if (!getStoredToken()) {
@@ -28,6 +36,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   const refreshUser = useCallback(async () => {
+    await loadPublicSettings();
     const token = getStoredToken();
     if (!token) {
       setUser(null);
@@ -44,7 +53,7 @@ export function AuthProvider({ children }) {
     } finally {
       setLoading(false);
     }
-  }, [loadNotifications]);
+  }, [loadNotifications, loadPublicSettings]);
 
   useEffect(() => {
     refreshUser();
@@ -63,15 +72,15 @@ export function AuthProvider({ children }) {
     };
   }, [user]);
 
-  const login = async (email, password) => {
+  const login = async (identifier, password) => {
     const data = await apiFetch('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ identifier, password }),
     });
     setStoredToken(data.token);
     setUser(data.user);
-    setAuthModalOpen(false);
     await loadNotifications();
+    await loadPublicSettings();
     return data.user;
   };
 
@@ -82,8 +91,8 @@ export function AuthProvider({ children }) {
     });
     setStoredToken(data.token);
     setUser(data.user);
-    setAuthModalOpen(false);
     await loadNotifications();
+    await loadPublicSettings();
     return data.user;
   };
 
@@ -93,11 +102,6 @@ export function AuthProvider({ children }) {
     setNotifications([]);
     setUnreadCount(0);
     disconnectSocket();
-  };
-
-  const openAuthModal = (mode = 'login') => {
-    setAuthModalMode(mode);
-    setAuthModalOpen(true);
   };
 
   const markAllNotificationsRead = async () => {
@@ -121,15 +125,13 @@ export function AuthProvider({ children }) {
         setUser,
         loading,
         isAdmin,
+        publicSettings,
+        loadPublicSettings,
         login,
         register,
         logout,
         refreshUser,
-        authModalOpen,
-        setAuthModalOpen,
-        authModalMode,
-        setAuthModalMode,
-        openAuthModal,
+        openAuthModal: () => {},
         notifications,
         unreadCount,
         loadNotifications,

@@ -1,10 +1,11 @@
 import express from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { getDb } from '../db/index.js';
+import { getAdminDb } from '../db/adminStore.js';
 import { optionalAuth, requireAuth } from '../middleware/auth.js';
 import { persistUploadedImage, uploadMiddleware } from '../services/cloudinaryAdapter.js';
 import { extractImageFeatures } from '../services/imageFeatures.js';
-import { findPotentialDuplicates, haversineKm, recomputeAllMatchesForItem } from '../services/aiMatcher.js';
+import { findPotentialDuplicates, haversineKm, recomputeAllMatchesForItem, scorePair } from '../services/aiMatcher.js';
 import { sendUserNotification } from '../services/fcmAdapter.js';
 
 const router = express.Router();
@@ -22,17 +23,18 @@ function stripInternal(item) {
 router.get('/stats/summary', async (_req, res) => {
   try {
     const db = getDb();
+    const adminDb = getAdminDb();
     const [items, users, matches] = await Promise.all([
       db.find('items'),
       db.find('users'),
       db.find('matches'),
     ]);
+    const archive = adminDb.getItemArchive();
     const activeLost = items.filter((i) => i.type === 'lost' && i.status === 'active').length;
     const activeFound = items.filter((i) => i.type === 'found' && i.status === 'active').length;
-    const returned = items.filter((i) => i.status === 'returned').length;
-    const totalActive = activeLost + activeFound;
+    const returned = archive.filter((i) => ['returned', 'found_resolved'].includes(i.status)).length;
     return res.json({
-      activeReports: totalActive,
+      activeReports: activeLost + activeFound,
       activeLost,
       activeFound,
       returnedItems: returned,
@@ -43,6 +45,75 @@ router.get('/stats/summary', async (_req, res) => {
   } catch (err) {
     console.error('[Items] Stats error:', err);
     return res.status(500).json({ error: 'Failed to load platform stats.' });
+  }
+});
+
+// Check existing FOUND items using AI text/category/colour/location matching — NO PHOTO REQUIRED!
+router.post('/text-search-matches', requireAuth, async (req, res) => {
+  try {
+    const adminDb = getAdminDb();
+    const settings = adminDb.getSettings();
+    if (!settings.allowPhotoFreeLostSearch) {
+      return res.status(403).json({ error: 'Photo-free search is currently disabled by the administrator.' });
+    }
+
+    const {
+      title = '',
+      description = '',
+      category = '',
+      color = '',
+      brand = '',
+      locationName = '',
+      lat = null,
+      lng = null,
+      dateOccurred = '',
+    } = req.body || {};
+
+    const db = getDb();
+    const foundItems = await db.find('items', { type: 'found', status: 'active' });
+
+    const draft = {
+      type: 'lost',
+      title: title.trim() || category || 'item',
+      description: description.trim(),
+      category: category.trim(),
+      color: color.trim(),
+      brand: brand.trim(),
+      dateOccurred: dateOccurred || new Date().toISOString().slice(0, 10),
+      location: {
+        name: locationName.trim(),
+        lat: lat !== null && lat !== '' ? Number(lat) : null,
+        lng: lng !== null && lng !== '' ? Number(lng) : null,
+      },
+      imageFeatures: null,
+      tags: [],
+    };
+
+    const hasQuery = Boolean(title.trim() || description.trim() || brand.trim() || locationName.trim() || category);
+    const ranked = [];
+    for (const f of foundItems) {
+      if (!hasQuery) {
+        ranked.push({ item: stripInternal(f), score: 0, confidence: 'Recent', breakdown: {} });
+        continue;
+      }
+      const result = await scorePair(draft, f);
+      if (result.score >= 20 || foundItems.length <= 10) {
+        ranked.push({
+          item: stripInternal(f),
+          score: result.score,
+          confidence: result.confidence,
+          breakdown: result.breakdown,
+          distanceKm: result.distanceKm ?? null,
+          engine: result.engine,
+        });
+      }
+    }
+
+    ranked.sort((a, b) => b.score - a.score);
+    return res.json({ matches: ranked.slice(0, 12), totalFoundActive: foundItems.length });
+  } catch (err) {
+    console.error('[Items] Text match search error:', err);
+    return res.status(500).json({ error: 'Failed to search existing found items.' });
   }
 });
 
@@ -73,7 +144,7 @@ router.post('/check-duplicates', requireAuth, async (req, res) => {
   }
 });
 
-// Browse & search reports with filters + optional geo radius
+// Browse & search active reports (found_resolved, returned, removed hidden from public browse)
 router.get('/', optionalAuth, async (req, res) => {
   try {
     const db = getDb();
@@ -95,11 +166,13 @@ router.get('/', optionalAuth, async (req, res) => {
     let items = await db.find('items');
 
     if (mine === 'true' && req.user) {
-      items = items.filter((i) => i.userId === req.user.id);
+      items = items.filter((i) => i.userId === req.user.id && i.status !== 'removed');
+    } else if (status === 'returned') {
+      items = items.filter((i) => ['returned', 'found_resolved'].includes(i.status));
     } else if (status === 'all') {
       items = items.filter((i) => i.status !== 'removed');
     } else {
-      items = items.filter((i) => i.status === status);
+      items = items.filter((i) => i.status === 'active');
     }
 
     if (type && ['lost', 'found'].includes(type)) {
@@ -141,7 +214,6 @@ router.get('/', optionalAuth, async (req, res) => {
       items = items.filter((i) => i.distanceKm !== null && i.distanceKm <= maxRadius);
     }
 
-    // Attach top match score badge per item
     const allMatches = await db.find('matches');
     const scoreMap = {};
     for (const m of allMatches) {
@@ -172,6 +244,7 @@ router.get('/', optionalAuth, async (req, res) => {
 router.get('/:id', optionalAuth, async (req, res) => {
   try {
     const db = getDb();
+    const adminDb = getAdminDb();
     const item = await db.findOne('items', { id: req.params.id });
     if (!item || (item.status === 'removed' && !['admin', 'super_admin'].includes(req.user?.role))) {
       return res.status(404).json({ error: 'Report not found.' });
@@ -179,11 +252,12 @@ router.get('/:id', optionalAuth, async (req, res) => {
 
     await db.updateOne('items', { id: item.id }, { views: (item.views || 0) + 1 });
 
-    const reporter = await db.findOne('users', { id: item.userId });
+    let reporter = await db.findOne('users', { id: item.userId });
+    if (!reporter) reporter = adminDb.findAdminById(item.userId);
+
     const isOwner = req.user && req.user.id === item.userId;
     const isAdmin = req.user && ['admin', 'super_admin'].includes(req.user.role);
 
-    // Check if requester already has a conversation where contact was explicitly shared
     let sharedByOwner = false;
     if (req.user && !isOwner) {
       const convs = await db.find('conversations', { itemId: item.id });
@@ -214,7 +288,7 @@ router.get('/:id', optionalAuth, async (req, res) => {
     for (const m of related) {
       const otherId = m.lostItemId === item.id ? m.foundItemId : m.lostItemId;
       const otherItem = await db.findOne('items', { id: otherId });
-      if (otherItem && otherItem.status !== 'removed') {
+      if (otherItem && otherItem.status === 'active') {
         enrichedMatches.push({
           ...m,
           otherItem: stripInternal(otherItem),
@@ -280,6 +354,7 @@ router.post('/', requireAuth, uploadMiddleware.single('image'), async (req, res)
       id: `item-${uuidv4().slice(0, 8)}`,
       userId: req.user.id,
       reporterName: req.user.name,
+      reporterPhone: req.user.phone || '',
       type,
       title: title.trim(),
       category: category.trim(),
@@ -303,6 +378,8 @@ router.post('/', requireAuth, uploadMiddleware.single('image'), async (req, res)
       status: 'active',
       returnedAt: null,
       returnedToUserId: null,
+      foundByUserId: null,
+      foundByName: null,
       flagReason: '',
       tags: parsedTags,
       views: 0,
@@ -312,8 +389,9 @@ router.post('/', requireAuth, uploadMiddleware.single('image'), async (req, res)
 
     const db = getDb();
     await db.insert('items', item);
+    // Always mirror into the SEPARATE Admin Database
+    getAdminDb().syncItemArchive(item);
 
-    // Run AI matching engine immediately against opposite-type active reports
     const newMatches = await recomputeAllMatchesForItem(item, { notify: true });
 
     return res.status(201).json({
@@ -326,10 +404,56 @@ router.post('/', requireAuth, uploadMiddleware.single('image'), async (req, res)
   }
 });
 
+// Mark a LOST item as "Item Is Found!" (removes from active user listings & archives in Admin DB)
+router.post('/:id/mark-found', requireAuth, async (req, res) => {
+  try {
+    const db = getDb();
+    const adminDb = getAdminDb();
+    const item = await db.findOne('items', { id: req.params.id });
+    if (!item) return res.status(404).json({ error: 'Report not found.' });
+
+    const note = String(req.body?.note || '').trim();
+    const now = new Date().toISOString();
+    const updated = await db.updateOne(
+      'items',
+      { id: item.id },
+      {
+        status: 'found_resolved',
+        foundByUserId: req.user.id,
+        foundByName: req.user.name,
+        foundNote: note,
+        returnedAt: now,
+        updatedAt: now,
+      }
+    );
+
+    adminDb.syncItemArchive(updated, {
+      archiveReason: note || `Marked as found by ${req.user.name}`,
+      archivedAt: now,
+    });
+
+    if (item.userId !== req.user.id) {
+      await sendUserNotification({
+        userId: item.userId,
+        type: 'return',
+        title: 'Great News! Your Item Was Marked Found',
+        body: `${req.user.name} marked "${item.title}" as FOUND.${note ? ` Note: ${note}` : ''}`,
+        link: `/items/${item.id}`,
+      });
+    }
+
+    return res.json({ item: stripInternal(updated) });
+  } catch (err) {
+    console.error('[Items] Mark found error:', err);
+    return res.status(500).json({ error: 'Failed to mark item as found.' });
+  }
+});
+
 // Mark an item as "Returned to Owner"
 router.post('/:id/return', requireAuth, async (req, res) => {
   try {
     const db = getDb();
+    const adminDb = getAdminDb();
     const item = await db.findOne('items', { id: req.params.id });
     if (!item) return res.status(404).json({ error: 'Report not found.' });
 
@@ -338,16 +462,19 @@ router.post('/:id/return', requireAuth, async (req, res) => {
       return res.status(403).json({ error: 'Only the reporter or an administrator can mark this item returned.' });
     }
 
+    const now = new Date().toISOString();
     const updated = await db.updateOne(
       'items',
       { id: item.id },
       {
         status: 'returned',
-        returnedAt: new Date().toISOString(),
+        returnedAt: now,
         returnedToUserId: req.body?.returnedToUserId || null,
-        updatedAt: new Date().toISOString(),
+        updatedAt: now,
       }
     );
+
+    adminDb.syncItemArchive(updated, { archiveReason: 'Returned to owner', archivedAt: now });
 
     if (req.body?.returnedToUserId) {
       await sendUserNotification({
@@ -378,6 +505,7 @@ router.post('/:id/flag', requireAuth, async (req, res) => {
       { id: item.id },
       { flagReason: reason, status: item.status === 'active' ? 'flagged' : item.status, updatedAt: new Date().toISOString() }
     );
+    getAdminDb().syncItemArchive(updated, { archiveReason: `Flagged: ${reason}` });
     return res.json({ item: stripInternal(updated) });
   } catch (err) {
     console.error('[Items] Flag error:', err);
@@ -385,16 +513,29 @@ router.post('/:id/flag', requireAuth, async (req, res) => {
   }
 });
 
-// Delete report (owner or admin)
+// Delete report (owner can delete their own found/lost item; archived permanently in Admin DB!)
 router.delete('/:id', requireAuth, async (req, res) => {
   try {
     const db = getDb();
+    const adminDb = getAdminDb();
     const item = await db.findOne('items', { id: req.params.id });
     if (!item) return res.status(404).json({ error: 'Report not found.' });
+
     const isAdmin = ['admin', 'super_admin'].includes(req.user.role);
     if (item.userId !== req.user.id && !isAdmin) {
       return res.status(403).json({ error: 'Not authorized to delete this report.' });
     }
+
+    const now = new Date().toISOString();
+    // Preserve permanently inside SEPARATE Admin Database for accountability
+    adminDb.syncItemArchive(
+      { ...item, status: isAdmin ? 'removed' : 'deleted_by_user' },
+      {
+        archiveReason: isAdmin ? `Removed by admin ${req.user.name}` : `Deleted by user ${req.user.name}`,
+        archivedAt: now,
+      }
+    );
+
     await db.deleteOne('items', { id: item.id });
     return res.json({ success: true });
   } catch (err) {
